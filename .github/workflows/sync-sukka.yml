@@ -1,0 +1,219 @@
+name: Sync Sukka sing-box Rulesets
+
+on:
+  schedule:
+    # 每天 UTC 20:00（北京时间次日 04:00）自动拉取并编译
+    - cron: '0 20 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-sukka
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout main repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Fetch upstream sing-box directory only
+        run: |
+          set -euo pipefail
+          UPSTREAM_DIR="${RUNNER_TEMP}/upstream"
+
+          for attempt in 1 2 3; do
+            rm -rf "$UPSTREAM_DIR"
+            if git clone --depth 1 --filter=blob:none --no-checkout \
+                 https://github.com/SukkaLab/ruleset.skk.moe.git "$UPSTREAM_DIR" \
+               && git -C "$UPSTREAM_DIR" checkout HEAD -- sing-box; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "::error::Failed to fetch upstream sing-box directory after 3 attempts."
+              exit 1
+            fi
+            sleep 10
+          done
+
+          test -d "${UPSTREAM_DIR}/sing-box"
+          UPSTREAM_SHA="$(git -C "$UPSTREAM_DIR" rev-parse --short HEAD)"
+          echo "UPSTREAM_SHA=${UPSTREAM_SHA}" >> "$GITHUB_ENV"
+          echo "Fetched Sukka upstream commit: ${UPSTREAM_SHA}"
+
+      - name: Download latest stable sing-box
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          BIN_DIR="${RUNNER_TEMP}/sing-box-bin"
+          rm -rf "$BIN_DIR"
+          mkdir -p "$BIN_DIR"
+
+          RELEASE_JSON="$(curl -fsSL --retry 3 --retry-delay 5 --retry-all-errors \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            https://api.github.com/repos/SagerNet/sing-box/releases/latest)"
+
+          SINGBOX_TAG="$(printf '%s' "$RELEASE_JSON" | jq -r '.tag_name')"
+          DOWNLOAD_URL="$(printf '%s' "$RELEASE_JSON" | jq -r '
+            .assets[]
+            | select(.name | test("^sing-box-[0-9]+\\.[0-9]+\\.[0-9]+-linux-amd64\\.tar\\.gz$"))
+            | .browser_download_url
+          ' | head -n 1)"
+
+          test -n "$SINGBOX_TAG" && [ "$SINGBOX_TAG" != "null" ]
+          test -n "$DOWNLOAD_URL" && [ "$DOWNLOAD_URL" != "null" ]
+
+          curl -fsSL --retry 3 --retry-delay 5 --retry-all-errors \
+            "$DOWNLOAD_URL" -o "${BIN_DIR}/sing-box.tar.gz"
+          tar -xzf "${BIN_DIR}/sing-box.tar.gz" -C "$BIN_DIR"
+
+          BIN_PATH="$(find "$BIN_DIR" -maxdepth 2 -type f -name 'sing-box' | head -n 1)"
+          test -n "$BIN_PATH"
+          sudo install -m 755 "$BIN_PATH" /usr/local/bin/sing-box
+
+          sing-box version
+          echo "SINGBOX_TAG=${SINGBOX_TAG}" >> "$GITHUB_ENV"
+
+      - name: Compile & audit JSON rulesets to SRS (>= v3)
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+
+          src_root = Path(os.environ["RUNNER_TEMP"]) / "upstream" / "sing-box"
+          out_root = Path(os.environ["RUNNER_TEMP"]) / "sukka-out" / "sing-box"
+          work_root = Path(os.environ["RUNNER_TEMP"]) / "sukka-work"
+          for d in (out_root, work_root):
+              if d.exists():
+                  subprocess.run(["rm", "-rf", str(d)], check=True)
+              d.mkdir(parents=True, exist_ok=True)
+
+          json_files = sorted(src_root.rglob("*.json"))
+          if len(json_files) < 10:
+              raise RuntimeError(f"Abnormally low Sukka ruleset count: {len(json_files)}")
+
+          min_version = 3
+          src_versions = set()
+          out_versions = set()
+
+          for src_file in json_files:
+              rel = src_file.relative_to(src_root)
+              raw = json.loads(src_file.read_text(encoding="utf-8"))
+              orig_ver = raw.get("version")
+              if not isinstance(orig_ver, int) or orig_ver < 1:
+                  raise RuntimeError(f"Invalid upstream version in {rel}: {orig_ver!r}")
+              src_versions.add(orig_ver)
+
+              # 仅在顶层 version < 3 时升级为 3，rules 数组内容 100% 原样保留
+              if orig_ver < min_version:
+                  raw["version"] = min_version
+                  build_json = work_root / "src" / rel
+                  build_json.parent.mkdir(parents=True, exist_ok=True)
+                  build_json.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+                  compile_input = build_json
+              else:
+                  compile_input = src_file
+
+              out_srs = out_root / rel.with_suffix(".srs")
+              out_srs.parent.mkdir(parents=True, exist_ok=True)
+
+              proc = subprocess.run(
+                  ["sing-box", "rule-set", "compile", "--output", str(out_srs), str(compile_input)],
+                  capture_output=True,
+                  text=True,
+                  check=False,
+              )
+              if proc.returncode != 0:
+                  raise RuntimeError(f"Compile failed for {rel}: {(proc.stderr or proc.stdout).strip()}")
+              if not out_srs.is_file() or out_srs.stat().st_size <= 4:
+                  raise RuntimeError(f"Empty output SRS for {rel}")
+              with out_srs.open("rb") as fh:
+                  if fh.read(3) != b"SRS":
+                      raise RuntimeError(f"Invalid SRS magic header for {rel}")
+
+              # 全量反编译回环自检：确保产物可读且非空规则未丢失
+              decomp_json = work_root / "verify" / rel
+              decomp_json.parent.mkdir(parents=True, exist_ok=True)
+              vproc = subprocess.run(
+                  ["sing-box", "rule-set", "decompile", "--output", str(decomp_json), str(out_srs)],
+                  capture_output=True,
+                  text=True,
+                  check=False,
+              )
+              if vproc.returncode != 0:
+                  raise RuntimeError(f"Decompile audit failed for {rel}: {(vproc.stderr or vproc.stdout).strip()}")
+
+              decomp = json.loads(decomp_json.read_text(encoding="utf-8"))
+              d_ver = decomp.get("version")
+              if not isinstance(d_ver, int) or d_ver < 1:
+                  raise RuntimeError(f"Invalid decompiled version for {rel}: {d_ver!r}")
+              out_versions.add(d_ver)
+
+              src_rules = raw.get("rules") or []
+              dec_rules = decomp.get("rules") or []
+              if bool(src_rules) != bool(dec_rules):
+                  raise RuntimeError(f"Rule emptiness mismatch after compile for {rel}")
+
+          src_v = ",".join(f"v{v}" for v in sorted(src_versions))
+          out_v = ",".join(f"v{v}" for v in sorted(out_versions))
+          print(f"Verified {len(json_files)} Sukka rulesets | upstream {src_v} -> compiled {out_v} | all decompile audits passed.")
+
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_file:
+              env_file.write(f"RULESET_COUNT={len(json_files)}\n")
+              env_file.write(f"SRS_VERSIONS={out_v}\n")
+          PY
+
+      - name: Force-push clean orphan sukka branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          OUT_DIR="${RUNNER_TEMP}/sukka-out"
+          SYNC_TIME="$(date -u +'%Y-%m-%d %H:%M:%S UTC')"
+          SYNC_DATE="$(date -u +'%Y-%m-%d')"
+
+          test -f "${GITHUB_WORKSPACE}/LICENSE"
+          cp "${GITHUB_WORKSPACE}/LICENSE" "${OUT_DIR}/LICENSE"
+
+          {
+            printf '# Sukka sing-box SRS Rulesets\n\n'
+            printf '本分支仅存放由上游 [ruleset.skk.moe](https://ruleset.skk.moe)（[SukkaLab/ruleset.skk.moe](https://github.com/SukkaLab/ruleset.skk.moe) / [SukkaW/Surge](https://github.com/SukkaW/Surge)）中 `sing-box/` 目录每日自动编译生成的 `.srs` 二进制规则集。\n\n'
+            printf -- '- **最近同步时间**：`%s`\n' "${SYNC_TIME}"
+            printf -- '- **上游提交版本**：`%s`\n' "${UPSTREAM_SHA}"
+            printf -- '- **编译内核版本**：`sing-box %s`\n' "${SINGBOX_TAG}"
+            printf -- '- **SRS 产物版本**：`%s`\n' "${SRS_VERSIONS}"
+            printf -- '- **规则集数量**：`%s` 个\n' "${RULESET_COUNT}"
+            printf -- '- **开源协议**：继承上游 [AGPL-3.0](./LICENSE) 协议\n'
+          } > "${OUT_DIR}/README.md"
+
+          cd "$OUT_DIR"
+          git init -b sukka
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "chore(sukka): sync srs (${SYNC_DATE} | upstream ${UPSTREAM_SHA} | ${RULESET_COUNT} files)"
+
+          for attempt in 1 2 3; do
+            if git push --force \
+              "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+              HEAD:refs/heads/sukka; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "::error::Failed to push sukka branch after 3 attempts."
+              exit 1
+            fi
+            sleep 10
+          done
