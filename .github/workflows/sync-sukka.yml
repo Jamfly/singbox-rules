@@ -112,7 +112,7 @@ jobs:
               return False
 
           src_root = Path(os.environ["RUNNER_TEMP"]) / "upstream" / "sing-box"
-          out_root = Path(os.environ["RUNNER_TEMP"]) / "sukka-out" / "sing-box"
+          out_root = Path(os.environ["RUNNER_TEMP"]) / "sukka-out"
           work_root = Path(os.environ["RUNNER_TEMP"]) / "sukka-work"
           for d in (out_root, work_root):
               if d.exists():

@@ -7,7 +7,7 @@
 | 分支 | 上游来源 | 目录结构 | 更新时间（北京时间） | 协议 |
 | :--- | :--- | :--- | :--- | :--- |
 | `main` | 本仓库构建代码 | `.github/workflows/`、`scripts/` | 按需维护 | [AGPL-3.0](./LICENSE) |
-| `sukka` | [ruleset.skk.moe](https://ruleset.skk.moe)（仅 `sing-box/`） | `sing-box/{domainset,non_ip,ip}/*.srs` | 每日 04:00 | AGPL-3.0 |
+| `sukka` | [ruleset.skk.moe](https://ruleset.skk.moe)（仅 `sing-box/`） | `{domainset,non_ip,ip}/*.srs` | 每日 04:00 | AGPL-3.0 |
 | `loyalsoldier` | [Loyalsoldier/v2ray-rules-dat](https://github.com/Loyalsoldier/v2ray-rules-dat)（全量 `geoip` + `geosite`） | `geoip/*.srs`、`geosite/*.srs` | 每日 07:30 | GPL-3.0 |
 
 ## 使用示例
@@ -19,7 +19,7 @@
   "tag": "skk-apple-cn",
   "type": "remote",
   "format": "binary",
-  "url": "https://raw.githubusercontent.com/Jamfly/singbox-rules/sukka/sing-box/non_ip/apple_cn.srs"
+  "url": "https://raw.githubusercontent.com/Jamfly/singbox-rules/sukka/non_ip/apple_cn.srs"
 }
 ```
 
