@@ -19,7 +19,7 @@
   "tag": "skk-apple-cn",
   "type": "remote",
   "format": "binary",
-  "url": "[https://raw.githubusercontent.com/Jamfly/singbox-rules/sukka/sing-box/non_ip/apple_cn.srs](https://raw.githubusercontent.com/Jamfly/singbox-rules/sukka/sing-box/non_ip/apple_cn.srs)"
+  "url": "https://raw.githubusercontent.com/Jamfly/singbox-rules/sukka/sing-box/non_ip/apple_cn.srs"
 }
 ```
 
@@ -30,13 +30,13 @@
   "tag": "geosite-google@cn",
   "type": "remote",
   "format": "binary",
-  "url": "[https://raw.githubusercontent.com/Jamfly/singbox-rules/loyalsoldier/geosite/google@cn.srs](https://raw.githubusercontent.com/Jamfly/singbox-rules/loyalsoldier/geosite/google@cn.srs)"
+  "url": "https://raw.githubusercontent.com/Jamfly/singbox-rules/loyalsoldier/geosite/google@cn.srs"
 },
 {
   "tag": "geoip-cn",
   "type": "remote",
   "format": "binary",
-  "url": "[https://raw.githubusercontent.com/Jamfly/singbox-rules/loyalsoldier/geoip/cn.srs](https://raw.githubusercontent.com/Jamfly/singbox-rules/loyalsoldier/geoip/cn.srs)"
+  "url": "https://raw.githubusercontent.com/Jamfly/singbox-rules/loyalsoldier/geoip/cn.srs"
 }
 ```
 
