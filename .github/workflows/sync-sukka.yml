@@ -90,7 +90,26 @@ jobs:
           import os
           from pathlib import Path
           import subprocess
-          import sys
+
+          def has_effective_rules(rules) -> bool:
+              if not isinstance(rules, list):
+                  return False
+              for rule in rules:
+                  if not isinstance(rule, dict):
+                      continue
+                  if rule.get("type") == "logical":
+                      if has_effective_rules(rule.get("rules")):
+                          return True
+                      continue
+                  for k, v in rule.items():
+                      if k in ("type", "mode", "invert"):
+                          continue
+                      if isinstance(v, list):
+                          if len(v) > 0:
+                              return True
+                      elif v not in (None, "", False):
+                          return True
+              return False
 
           src_root = Path(os.environ["RUNNER_TEMP"]) / "upstream" / "sing-box"
           out_root = Path(os.environ["RUNNER_TEMP"]) / "sukka-out" / "sing-box"
@@ -107,6 +126,7 @@ jobs:
           min_version = 3
           src_versions = set()
           out_versions = set()
+          empty_files = []
 
           for src_file in json_files:
               rel = src_file.relative_to(src_root)
@@ -143,7 +163,7 @@ jobs:
                   if fh.read(3) != b"SRS":
                       raise RuntimeError(f"Invalid SRS magic header for {rel}")
 
-              # 全量反编译回环自检：确保产物可读且非空规则未丢失
+              # 全量反编译回环自检：按有效规则条目核对，兼容上游空占位文件
               decomp_json = work_root / "verify" / rel
               decomp_json.parent.mkdir(parents=True, exist_ok=True)
               vproc = subprocess.run(
@@ -161,13 +181,17 @@ jobs:
                   raise RuntimeError(f"Invalid decompiled version for {rel}: {d_ver!r}")
               out_versions.add(d_ver)
 
-              src_rules = raw.get("rules") or []
-              dec_rules = decomp.get("rules") or []
-              if bool(src_rules) != bool(dec_rules):
-                  raise RuntimeError(f"Rule emptiness mismatch after compile for {rel}")
+              src_has = has_effective_rules(raw.get("rules"))
+              dec_has = has_effective_rules(decomp.get("rules"))
+              if src_has != dec_has:
+                  raise RuntimeError(f"Effective rule mismatch after compile for {rel}: src={src_has}, dec={dec_has}")
+              if not src_has:
+                  empty_files.append(str(rel))
 
           src_v = ",".join(f"v{v}" for v in sorted(src_versions))
           out_v = ",".join(f"v{v}" for v in sorted(out_versions))
+          if empty_files:
+              print(f"Upstream empty placeholder rulesets ({len(empty_files)}): {', '.join(empty_files)}")
           print(f"Verified {len(json_files)} Sukka rulesets | upstream {src_v} -> compiled {out_v} | all decompile audits passed.")
 
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_file:
