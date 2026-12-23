@@ -1,0 +1,155 @@
+name: Sync Loyalsoldier sing-box Rulesets
+
+on:
+  schedule:
+    # 上游在北京时间 06:00 构建，此处在 UTC 23:30（北京时间 07:30）拉取确保拿到当天最新构建
+    - cron: '30 23 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-loyalsoldier
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout main repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Download & verify latest Loyalsoldier dat files
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          DAT_DIR="${RUNNER_TEMP}/loyalsoldier-dat"
+          rm -rf "$DAT_DIR"
+          mkdir -p "$DAT_DIR"
+
+          RELEASE_JSON="$(curl -fsSL --retry 3 --retry-delay 5 --retry-all-errors \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            https://api.github.com/repos/Loyalsoldier/v2ray-rules-dat/releases/latest)"
+
+          UPSTREAM_TAG="$(printf '%s' "$RELEASE_JSON" | jq -r '.tag_name')"
+          test -n "$UPSTREAM_TAG" && [ "$UPSTREAM_TAG" != "null" ]
+          echo "UPSTREAM_TAG=${UPSTREAM_TAG}" >> "$GITHUB_ENV"
+          echo "Fetching Loyalsoldier release: ${UPSTREAM_TAG}"
+
+          for asset in geoip.dat geoip.dat.sha256sum geosite.dat geosite.dat.sha256sum; do
+            URL="$(printf '%s' "$RELEASE_JSON" | jq -r --arg name "$asset" '
+              .assets[] | select(.name == $name) | .browser_download_url
+            ' | head -n 1)"
+            test -n "$URL" && [ "$URL" != "null" ]
+            curl -fsSL --retry 3 --retry-delay 5 --retry-all-errors \
+              "$URL" -o "${DAT_DIR}/${asset}"
+            test -s "${DAT_DIR}/${asset}"
+          done
+
+          cd "$DAT_DIR"
+          for dat in geoip.dat geosite.dat; do
+            EXPECTED_SHA="$(awk '{print $1}' "${dat}.sha256sum" | tr -d '\r\n')"
+            printf '%s' "$EXPECTED_SHA" | grep -Eq '^[0-9a-fA-F]{64}$'
+            printf '%s  %s\n' "$EXPECTED_SHA" "$dat" | sha256sum -c -
+          done
+
+      - name: Download latest stable sing-box
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          BIN_DIR="${RUNNER_TEMP}/sing-box-bin"
+          rm -rf "$BIN_DIR"
+          mkdir -p "$BIN_DIR"
+
+          RELEASE_JSON="$(curl -fsSL --retry 3 --retry-delay 5 --retry-all-errors \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            https://api.github.com/repos/SagerNet/sing-box/releases/latest)"
+
+          SINGBOX_TAG="$(printf '%s' "$RELEASE_JSON" | jq -r '.tag_name')"
+          DOWNLOAD_URL="$(printf '%s' "$RELEASE_JSON" | jq -r '
+            .assets[]
+            | select(.name | test("^sing-box-[0-9]+\\.[0-9]+\\.[0-9]+-linux-amd64\\.tar\\.gz$"))
+            | .browser_download_url
+          ' | head -n 1)"
+
+          test -n "$SINGBOX_TAG" && [ "$SINGBOX_TAG" != "null" ]
+          test -n "$DOWNLOAD_URL" && [ "$DOWNLOAD_URL" != "null" ]
+
+          curl -fsSL --retry 3 --retry-delay 5 --retry-all-errors \
+            "$DOWNLOAD_URL" -o "${BIN_DIR}/sing-box.tar.gz"
+          tar -xzf "${BIN_DIR}/sing-box.tar.gz" -C "$BIN_DIR"
+
+          BIN_PATH="$(find "$BIN_DIR" -maxdepth 2 -type f -name 'sing-box' | head -n 1)"
+          test -n "$BIN_PATH"
+          sudo install -m 755 "$BIN_PATH" /usr/local/bin/sing-box
+
+          sing-box version
+          echo "SINGBOX_TAG=${SINGBOX_TAG}" >> "$GITHUB_ENV"
+
+      - name: Convert, compile & audit geoip + geosite to SRS (v3)
+        run: |
+          set -euo pipefail
+          OUT_DIR="${RUNNER_TEMP}/loyalsoldier-out"
+          WORK_DIR="${RUNNER_TEMP}/loyalsoldier-work"
+          rm -rf "$OUT_DIR" "$WORK_DIR"
+          mkdir -p "$OUT_DIR" "$WORK_DIR"
+
+          python3 "${GITHUB_WORKSPACE}/scripts/build_loyalsoldier.py" \
+            --geoip "${RUNNER_TEMP}/loyalsoldier-dat/geoip.dat" \
+            --geosite "${RUNNER_TEMP}/loyalsoldier-dat/geosite.dat" \
+            --out "$OUT_DIR" \
+            --work "$WORK_DIR"
+
+      - name: Force-push clean orphan loyalsoldier branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          OUT_DIR="${RUNNER_TEMP}/loyalsoldier-out"
+          SYNC_TIME="$(date -u +'%Y-%m-%d %H:%M:%S UTC')"
+          SYNC_DATE="$(date -u +'%Y-%m-%d')"
+
+          curl -fsSL --retry 3 --retry-delay 5 --retry-all-errors \
+            https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/master/LICENSE \
+            -o "${OUT_DIR}/LICENSE"
+          grep -q "GNU GENERAL PUBLIC LICENSE" "${OUT_DIR}/LICENSE"
+
+          {
+            printf '# Loyalsoldier sing-box SRS Rulesets\n\n'
+            printf '本分支仅存放由上游 [Loyalsoldier/v2ray-rules-dat](https://github.com/Loyalsoldier/v2ray-rules-dat) 的 `geoip.dat` 与 `geosite.dat` 每日全量解包并通过官方 `sing-box` 编译生成的 `.srs` 二进制规则集。\n\n'
+            printf -- '- **最近同步时间**：`%s`\n' "${SYNC_TIME}"
+            printf -- '- **上游发布版本**：`%s`\n' "${UPSTREAM_TAG}"
+            printf -- '- **编译内核版本**：`sing-box %s`\n' "${SINGBOX_TAG}"
+            printf -- '- **SRS 产物版本**：`%s`\n' "${SRS_VERSIONS}"
+            printf -- '- **GeoIP 规则集**：`%s` 个（位于 `geoip/`）\n' "${GEOIP_COUNT}"
+            printf -- '- **GeoSite 规则集**：`%s` 个（位于 `geosite/`，含 `@cn` 等属性子集）\n' "${GEOSITE_COUNT}"
+            printf -- '- **开源协议**：继承上游 [GPL-3.0](./LICENSE) 协议\n'
+          } > "${OUT_DIR}/README.md"
+
+          cd "$OUT_DIR"
+          git init -b loyalsoldier
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "chore(loyalsoldier): sync srs (${SYNC_DATE} | upstream ${UPSTREAM_TAG} | ${GEOIP_COUNT} geoip + ${GEOSITE_COUNT} geosite)"
+
+          for attempt in 1 2 3; do
+            if git push --force \
+              "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+              HEAD:refs/heads/loyalsoldier; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "::error::Failed to push loyalsoldier branch after 3 attempts."
+              exit 1
+            fi
+            sleep 10
+          done
