@@ -16,18 +16,18 @@ import sys
 SRS_VERSION = 3
 
 REQUIRED_GEOIP = (
-    "geoip-cn.srs",
-    "geoip-private.srs",
-    "geoip-telegram.srs",
-    "geoip-cloudflare.srs",
+    "cn.srs",
+    "private.srs",
+    "telegram.srs",
+    "cloudflare.srs",
 )
 REQUIRED_GEOSITE = (
-    "geosite-cn.srs",
-    "geosite-gfw.srs",
-    "geosite-geolocation-!cn.srs",
-    "geosite-google-cn.srs",
-    "geosite-apple-cn.srs",
-    "geosite-category-ads-all.srs",
+    "cn.srs",
+    "gfw.srs",
+    "geolocation-!cn.srs",
+    "google-cn.srs",
+    "apple-cn.srs",
+    "category-ads-all.srs",
 )
 
 
@@ -264,16 +264,16 @@ def compile_one(json_path: Path, srs_path: Path) -> None:
     )
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout).strip()
-        raise RuntimeError(f"Failed to compile {json_path.name}: {detail}")
+        raise RuntimeError(f"Failed to compile {json_path.parent.name}/{json_path.name}: {detail}")
     if not srs_path.is_file() or srs_path.stat().st_size <= 4:
-        raise RuntimeError(f"Compiled file is empty or missing: {srs_path.name}")
+        raise RuntimeError(f"Compiled file is empty or missing: {srs_path.parent.name}/{srs_path.name}")
     with srs_path.open("rb") as fh:
         if fh.read(3) != b"SRS":
-            raise RuntimeError(f"Invalid SRS magic header: {srs_path.name}")
+            raise RuntimeError(f"Invalid SRS magic header: {srs_path.parent.name}/{srs_path.name}")
 
 
 def verify_decompile(srs_path: Path, verify_dir: Path, kind: str) -> int:
-    out_json = verify_dir / f"{srs_path.stem}.json"
+    out_json = verify_dir / f"{kind}-{srs_path.stem}.json"
     proc = subprocess.run(
         ["sing-box", "rule-set", "decompile", "--output", str(out_json), str(srs_path)],
         capture_output=True,
@@ -282,24 +282,24 @@ def verify_decompile(srs_path: Path, verify_dir: Path, kind: str) -> int:
     )
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout).strip()
-        raise RuntimeError(f"Failed to decompile {srs_path.name}: {detail}")
+        raise RuntimeError(f"Failed to decompile {srs_path.parent.name}/{srs_path.name}: {detail}")
 
     data = json.loads(out_json.read_text(encoding="utf-8"))
     ver = data.get("version")
     rules = data.get("rules")
     if not isinstance(ver, int) or ver < 1:
-        raise RuntimeError(f"Invalid decompiled version in {srs_path.name}: {ver!r}")
+        raise RuntimeError(f"Invalid decompiled version in {srs_path.parent.name}/{srs_path.name}: {ver!r}")
     if not isinstance(rules, list) or not rules:
-        raise RuntimeError(f"Decompiled rules empty in {srs_path.name}")
+        raise RuntimeError(f"Decompiled rules empty in {srs_path.parent.name}/{srs_path.name}")
 
     first_rule = rules[0]
     if kind == "geoip":
         if not first_rule.get("ip_cidr"):
-            raise RuntimeError(f"Decompiled ip_cidr empty in {srs_path.name}")
+            raise RuntimeError(f"Decompiled ip_cidr empty in {srs_path.parent.name}/{srs_path.name}")
     else:
         keys = ("domain", "domain_suffix", "domain_keyword", "domain_regex")
         if not any(first_rule.get(k) for k in keys):
-            raise RuntimeError(f"Decompiled domain rules empty in {srs_path.name}")
+            raise RuntimeError(f"Decompiled domain rules empty in {srs_path.parent.name}/{srs_path.name}")
     return ver
 
 
@@ -333,8 +333,8 @@ def main() -> int:
     for code in sorted(geoip_map):
         cidrs, reverse_match = geoip_map[code]
         payload = build_geoip_rule(cidrs, reverse_match)
-        jp = json_geoip_dir / f"geoip-{code}.json"
-        sp = out_geoip_dir / f"geoip-{code}.srs"
+        jp = json_geoip_dir / f"{code}.json"
+        sp = out_geoip_dir / f"{code}.srs"
         jp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
         tasks.append((jp, sp))
         geoip_count += 1
@@ -344,8 +344,8 @@ def main() -> int:
         payload = build_geosite_rule(geosite_map[code])
         if payload is None:
             continue
-        jp = json_geosite_dir / f"geosite-{code}.json"
-        sp = out_geosite_dir / f"geosite-{code}.srs"
+        jp = json_geosite_dir / f"{code}.json"
+        sp = out_geosite_dir / f"{code}.srs"
         jp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
         tasks.append((jp, sp))
         geosite_count += 1
@@ -362,7 +362,7 @@ def main() -> int:
     if geosite_count < 500:
         raise RuntimeError(f"Abnormally low geosite count: {geosite_count}")
 
-    cn_attr_files = list(out_geosite_dir.glob("geosite-*@cn.srs"))
+    cn_attr_files = list(out_geosite_dir.glob("*@cn.srs"))
     if len(cn_attr_files) < 10:
         raise RuntimeError(f"Abnormally low @cn attribute ruleset count: {len(cn_attr_files)}")
 
@@ -379,7 +379,7 @@ def main() -> int:
             raise RuntimeError(f"Missing critical geosite ruleset: {name}")
         versions_seen.add(verify_decompile(p, verify_dir, "geosite"))
 
-    sample_attr = out_geosite_dir / "geosite-google@cn.srs"
+    sample_attr = out_geosite_dir / "google@cn.srs"
     if sample_attr.is_file():
         versions_seen.add(verify_decompile(sample_attr, verify_dir, "geosite"))
 
