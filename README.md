@@ -8,7 +8,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | `main` | 本仓库构建代码 | `.github/workflows/`、`scripts/` | 按需维护 | [AGPL-3.0](./LICENSE) |
 | `sukka` | [ruleset.skk.moe](https://ruleset.skk.moe)（仅 `sing-box/`） | `sing-box/{domainset,non_ip,ip}/*.srs` | 每日 04:00 | AGPL-3.0 |
-| `loyalsoldier` | [Loyalsoldier/v2ray-rules-dat](https://github.com/Loyalsoldier/v2ray-rules-dat)（全量 `geoip` + `geosite`） | `geoip/geoip-*.srs`、`geosite/geosite-*.srs` | 每日 07:30 | GPL-3.0 |
+| `loyalsoldier` | [Loyalsoldier/v2ray-rules-dat](https://github.com/Loyalsoldier/v2ray-rules-dat)（全量 `geoip` + `geosite`） | `geoip/*.srs`、`geosite/*.srs` | 每日 07:30 | GPL-3.0 |
 
 ## 使用示例
 
@@ -30,13 +30,13 @@
   "tag": "geosite-google@cn",
   "type": "remote",
   "format": "binary",
-  "url": "[https://raw.githubusercontent.com/Jamfly/singbox-rules/loyalsoldier/geosite/geosite-google@cn.srs](https://raw.githubusercontent.com/Jamfly/singbox-rules/loyalsoldier/geosite/geosite-google@cn.srs)"
+  "url": "[https://raw.githubusercontent.com/Jamfly/singbox-rules/loyalsoldier/geosite/google@cn.srs](https://raw.githubusercontent.com/Jamfly/singbox-rules/loyalsoldier/geosite/geosite-google@cn.srs)"
 },
 {
   "tag": "geoip-cn",
   "type": "remote",
   "format": "binary",
-  "url": "[https://raw.githubusercontent.com/Jamfly/singbox-rules/loyalsoldier/geoip/geoip-cn.srs](https://raw.githubusercontent.com/Jamfly/singbox-rules/loyalsoldier/geoip/geoip-cn.srs)"
+  "url": "[https://raw.githubusercontent.com/Jamfly/singbox-rules/loyalsoldier/geoip/cn.srs](https://raw.githubusercontent.com/Jamfly/singbox-rules/loyalsoldier/geoip/geoip-cn.srs)"
 }
 ```
 
